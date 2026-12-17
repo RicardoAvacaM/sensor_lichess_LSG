@@ -27,3 +27,5 @@ out
 *.sw?
 
 out/
+# Clave local de cifrado (solo desarrollo)
+.dev-secret-key

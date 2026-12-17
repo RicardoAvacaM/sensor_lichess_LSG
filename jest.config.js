@@ -1,4 +1,9 @@
 export default {
-  transform: {}, // No usar transformadores
-  testEnvironment: "node" // Para que Jest corra en Node.js
+  testEnvironment: 'node',
+  transform: {},
+  testMatch: [
+    '**/test/test-service/**/*.spec.js',
+    '**/test/integration/**/*.test.js',
+  ],
+  forceExit: true,
 };

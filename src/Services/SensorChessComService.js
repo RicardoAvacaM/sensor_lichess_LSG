@@ -233,7 +233,7 @@ class SensorChessComService {
     };
   }
 
-  computePoints(gamesStats, extras) {
+  computePoints(gameStats, extras) {
     const GAME_POINTS = CHESSCOM_SCORING.gamePlayed.pointsPerUnit;
     const WIN_BONUS = CHESSCOM_SCORING.gameWon.pointsPerUnit;
     const ELO_POINTS = CHESSCOM_SCORING.eloGain.pointsPerUnit;

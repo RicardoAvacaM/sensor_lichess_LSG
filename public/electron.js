@@ -1,101 +1,14 @@
-//------ Para exportar la aplicacion des-comente el siguiente bloque de código de codigo, de lo contrario funcionara en modo desarrollo ------//
-/*
-import { app, BrowserWindow, Tray, Menu } from 'electron';
-import { fork } from 'child_process';
-import path from 'path';
+import { app, BrowserWindow, Tray, Menu, ipcMain, session, net, safeStorage } from 'electron';
+import { createRequire } from 'module';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname, join } from 'path';
-import { fileURLToPath } from 'url';
+import fs from 'fs';
+import { clearAcademyCookies } from './htbCookies.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-let mainWindow;
-let backendProcess;
-let tray;
-
-function createWindow() {
-    mainWindow = new BrowserWindow({
-        width: 800,
-        height: 600,
-        title: 'Sensor LifeSync-Games',
-        resizable: false,
-        maximizable: false,
-        icon: join(__dirname, 'icono.ico'), // Ahora sí puedes usar 'join'
-        webPreferences: {
-            contextIsolation: true,
-            nodeIntegration: false,
-            preload: join(__dirname, 'preload.cjs'),
-        },
-    });
-
-    //mainWindow.loadURL('http://localhost:6969');
-
-    // Oculta la ventana en vez de cerrarla
-    mainWindow.on('close', (e) => {
-        e.preventDefault();
-        mainWindow.hide();
-    });
-
-    // Levantar el backend como un proceso hijo
-    const backendPath = path.join(__dirname, '../server.js');
-    backendProcess = fork(backendPath);
-
-    backendProcess.on('error', (error) => {
-        console.error('Error en el backend:', error.message);
-    });
-
-    backendProcess.on('message', (msg) => {
-        if (msg === 'backend-ready') {
-            // Cargar el frontend empaquetado por Vite
-            const viteDistPath = path.join(__dirname, '../dist/index.html');
-            mainWindow.loadFile(viteDistPath);
-        }
-    });
-
-    // Cerrar backend al cerrar la aplicación
-    mainWindow.on('closed', () => {
-        mainWindow = null;
-        if (backendProcess) {
-            backendProcess.kill();
-        }
-    });
+const require = createRequire(import.meta.url);
+if (require('electron-squirrel-startup')) {
+    app.quit();
 }
-
-app.on('ready', () => { 
-    createWindow();
-
-    tray = new Tray(join(__dirname, 'icono.ico'));
-    const contextMenu = Menu.buildFromTemplate([
-        { label: 'Show', click: () => mainWindow.show() },
-        {
-            label: 'Close', click: () => {
-                tray.destroy();
-                app.quit();
-            }
-        }
-    ]);
-    tray.setToolTip('Sensor LifeSync-Games');
-    tray.setContextMenu(contextMenu);
-
-    app.setLoginItemSettings({
-        openAtLogin: false,
-    });
-});
-
-
-app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
-        app.quit();
-    }
-});
-
-//------ Para exportar la aplicacion des-comente el bloque de código de arriba -----//
-*/ 
-
-//------ Bloque de codigo para ejecutar la aplicacion en modo desarrollo ------//
-import { app, BrowserWindow, Tray, Menu, ipcMain, session, net } from 'electron';
-import { fileURLToPath } from 'url';
-import { dirname, join } from 'path';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -105,6 +18,8 @@ const HTB_ACADEMY_URL = 'https://academy.hackthebox.com';
 const HTB_LOGIN_START_URL = `${HTB_ACADEMY_URL}/sso/redirect?redirect=${encodeURIComponent('/app/dashboard')}`;
 
 const HTB_SESSION_COOKIE_NAMES = new Set(['htb_academy_session', 'academy_session']);
+const DEV_URL = 'http://localhost:6969';
+const isPackaged = app.isPackaged;
 
 /** Solo borra cookies de sesión Academy; conserva localStorage (device ID de HTB Account). */
 async function clearPreviousAcademySession(academySession) {
@@ -186,7 +101,6 @@ async function verifyAcademySessionWithNet(cookieHeader) {
     }
 }
 
-/** Verifica con las cookies reales del navegador embebido (más fiable que net.fetch). */
 async function verifyAcademySessionInWindow(loginWindow) {
     if (loginWindow.isDestroyed()) return false;
     const url = loginWindow.webContents.getURL() || '';
@@ -219,6 +133,12 @@ async function verifyAcademySessionInWindow(loginWindow) {
 }
 
 function registerHtbLoginHandler() {
+    // Al desvincular: borra las cookies de HTB del navegador embebido
+    ipcMain.handle('htb:clear-session', async () => {
+        const academySession = session.fromPartition(HTB_ACADEMY_PARTITION);
+        return clearAcademyCookies(academySession);
+    });
+
     ipcMain.handle('htb:open-login', async () => {
         const academySession = session.fromPartition(HTB_ACADEMY_PARTITION);
 
@@ -272,14 +192,11 @@ function registerHtbLoginHandler() {
                     const onAcademyApp =
                         currentUrl.includes('/app/') || currentUrl.includes('/dashboard');
 
-                    // Preferir verificación dentro de la ventana (usa cookies del partition).
                     let valid = await verifyAcademySessionInWindow(loginWindow);
                     if (!valid) {
                         valid = await verifyAcademySessionWithNet(cookieHeader);
                     }
 
-                    // Si ya hay cookie de sesión y el usuario está en el app, aceptar
-                    // aunque la API tarde un poco en responder JSON.
                     if (!valid && onAcademyApp) {
                         await new Promise((r) => setTimeout(r, 1500));
                         if (resolved || loginWindow.isDestroyed()) return;
@@ -318,7 +235,6 @@ function registerHtbLoginHandler() {
             loginWindow.webContents.on('did-navigate-in-page', () => scheduleCapture(1000));
             loginWindow.webContents.on('did-redirect-navigation', () => scheduleCapture(1200));
 
-            // Reintento periódico por si HTB setea la cookie sin disparar navegación.
             pollTimer = setInterval(() => {
                 if (!resolved && !loginWindow.isDestroyed()) {
                     tryCaptureSession();
@@ -340,8 +256,26 @@ function registerHtbLoginHandler() {
 
 let mainWindow;
 let tray;
+let backendStarted = false;
 
-const DEV_URL = 'http://localhost:6969';
+async function startBackendInProcess() {
+    if (backendStarted) return;
+    backendStarted = true;
+    const serverPath = join(__dirname, '..', 'server.js');
+    if (!fs.existsSync(serverPath)) {
+        console.error('No se encontró server.js en:', serverPath);
+        return;
+    }
+    // Dar el cifrado de Electron (DPAPI en Windows) al módulo de secretos antes de
+    // cargar el backend; el mismo módulo queda en caché para server.js.
+    const vaultPath = join(__dirname, '..', 'src', 'Security', 'SecretVault.js');
+    const vault = await import(pathToFileURL(vaultPath).href);
+    vault.setSecretStorage(safeStorage);
+
+    // Importar en el proceso principal: Electron resuelve módulos dentro del asar
+    // (un fork con Node puro no puede leer app.asar ni node_modules empaquetados).
+    await import(pathToFileURL(serverPath).href);
+}
 
 async function loadDevUrlWithRetry(window, url = DEV_URL, maxAttempts = 30, delayMs = 1000) {
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -360,7 +294,21 @@ async function loadDevUrlWithRetry(window, url = DEV_URL, maxAttempts = 30, dela
     }
 }
 
-function createWindow() {
+function loadPackagedFrontend() {
+    // loadFile funciona con rutas dentro de app.asar (no hace falta unpack)
+    const indexHtml = join(__dirname, '..', 'dist', 'index.html');
+    if (!fs.existsSync(indexHtml)) {
+        console.error('No se encontró dist/index.html. Ejecuta "npm run build" antes de empaquetar.');
+        return;
+    }
+    mainWindow.loadFile(indexHtml).catch((error) => {
+        console.error('Error cargando frontend:', error.message || error);
+    });
+}
+
+async function createWindow() {
+    Menu.setApplicationMenu(null);
+
     mainWindow = new BrowserWindow({
         width: 800,
         height: 600,
@@ -375,17 +323,43 @@ function createWindow() {
         },
     });
 
-    loadDevUrlWithRetry(mainWindow).catch(() => {
-        console.error(
-            'Inicia el frontend con "npm run dev" o usa "npm start" para levantar todo junto.'
-        );
-    });
-
-    // Oculta la ventana en vez de cerrarla
     mainWindow.on('close', (e) => {
         e.preventDefault();
         mainWindow.hide();
     });
+
+    if (isPackaged) {
+        try {
+            await startBackendInProcess();
+        } catch (error) {
+            console.error('Error iniciando backend:', error.message || error);
+        }
+        loadPackagedFrontend();
+        mainWindow.webContents.on('did-fail-load', (_e, code, desc, url) => {
+            console.error('did-fail-load', code, desc, url);
+        });
+    } else {
+        loadDevUrlWithRetry(mainWindow).catch(() => {
+            console.error(
+                'Inicia el frontend con "npm run dev" o usa "npm start" para levantar todo junto.'
+            );
+        });
+    }
+}
+
+function quitApp() {
+    if (tray) {
+        try {
+            tray.destroy();
+        } catch {
+            // ignore
+        }
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.removeAllListeners('close');
+        mainWindow.close();
+    }
+    app.exit(0);
 }
 
 app.on('ready', () => {
@@ -394,18 +368,22 @@ app.on('ready', () => {
 
     tray = new Tray(join(__dirname, 'icono.ico'));
     const contextMenu = Menu.buildFromTemplate([
-        { label: 'Mostrar', click: () => mainWindow.show() },
-        { label: 'Salir', click: () => {
-            tray.destroy();
-            app.quit();
-        } }
+        { label: 'Mostrar', click: () => mainWindow?.show() },
+        {
+            label: 'Salir',
+            click: () => quitApp(),
+        },
     ]);
-    tray.setToolTip('Mi App en Segundo Plano');
+    tray.setToolTip('Sensor LifeSync-Games');
     tray.setContextMenu(contextMenu);
 
     app.setLoginItemSettings({
-        openAtLogin: true,
+        openAtLogin: false,
     });
+});
+
+app.on('before-quit', () => {
+    // backend corre in-process; se cierra con la app
 });
 
 app.on('window-all-closed', (e) => {

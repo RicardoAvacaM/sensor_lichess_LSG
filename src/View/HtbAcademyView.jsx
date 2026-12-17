@@ -174,7 +174,22 @@ function HtbAcademyView() {
       setStatus(null);
       setManualSession('');
       setTransferMessage('');
-      setMessage('Cuenta HTB Academy desvinculada. Puedes iniciar sesión con otra cuenta.');
+
+      // Borrar también las cookies del navegador embebido (solo en la app de escritorio)
+      let cookiesMessage = '';
+      if (isElectronShell()) {
+        try {
+          const { failed } = await window.electronAPI.clearHtbAcademySession();
+          if (failed > 0) {
+            cookiesMessage = ` No se pudieron borrar ${failed} cookies del navegador; ciérralas desde HTB Academy.`;
+          }
+        } catch {
+          cookiesMessage = ' No se pudieron borrar las cookies del navegador.';
+        }
+      }
+      setMessage(
+        `Cuenta HTB Academy desvinculada. Puedes iniciar sesión con otra cuenta.${cookiesMessage}`
+      );
     } catch (error) {
       setMessage(error.response?.data?.error || error.message);
     } finally {

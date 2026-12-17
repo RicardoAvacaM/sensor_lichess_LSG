@@ -1,7 +1,11 @@
 import sqlite3 from 'sqlite3';
 import UserModel from '../Models/UserModel.js';
+import { encryptSecret, decryptSecret, isEncrypted, isVaultReady } from '../Security/SecretVault.js';
 
 const db = new sqlite3.Database('./sensor-steam-db.db');
+
+/** Campos que se guardan cifrados. La contraseña ya no se guarda (columna siempre vacía). */
+const SECRET_FIELDS = ['lsg_access_token', 'lichess_access_token', 'htb_academy_session'];
 
 const NEW_COLUMNS = [
   'lsg_access_token TEXT',
@@ -64,22 +68,35 @@ db.serialize(() => {
   }
 });
 
+/** Lee todas las filas (SQL crudo, sin descifrar). */
+function readRawRows(sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
+  });
+}
+
+function runRaw(sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.run(sql, params, (err) => (err ? reject(err) : resolve()));
+  });
+}
+
 function rowToUser(row) {
   return new UserModel(
     row.id_players,
     row.name,
     row.email,
-    row.password,
-    row.lsg_access_token,
+    null,
+    decryptSecret(row.lsg_access_token),
     row.lsg_token_expires_at,
     row.lichess_username,
-    row.lichess_access_token,
+    decryptSecret(row.lichess_access_token),
     row.lichess_last_sync_at,
     row.lsg_sensor_endpoint_id,
     row.lsg_players_sensor_endpoint_id,
     row.lichess_activity_snapshot,
     row.lichess_last_status,
-    row.htb_academy_session,
+    decryptSecret(row.htb_academy_session),
     row.htb_last_sync_at,
     row.htb_progress_snapshot,
     row.htb_last_status,
@@ -95,6 +112,41 @@ function rowToUser(row) {
 }
 
 class UserRepository {
+  /**
+   * Cifra los secretos que quedaron en texto plano en versiones anteriores y vacía
+   * la contraseña. Lo llama el servidor al arrancar. Si el cifrado no está disponible,
+   * no hace nada y se reintenta en el próximo arranque.
+   * Devuelve el número de usuarios migrados.
+   */
+  static async migrateLegacySecrets() {
+    if (!isVaultReady()) return 0;
+
+    const rows = await readRawRows(
+      `SELECT id_players, password, ${SECRET_FIELDS.join(', ')} FROM users`
+    );
+
+    let migrated = 0;
+    for (const row of rows) {
+      const updates = {};
+      for (const field of SECRET_FIELDS) {
+        if (row[field] && !isEncrypted(row[field])) {
+          updates[field] = encryptSecret(row[field]);
+        }
+      }
+      if (row.password) updates.password = '';
+
+      const columns = Object.keys(updates);
+      if (columns.length === 0) continue;
+
+      await runRaw(
+        `UPDATE users SET ${columns.map((c) => `${c} = ?`).join(', ')} WHERE id_players = ?`,
+        [...columns.map((c) => updates[c]), row.id_players]
+      );
+      migrated += 1;
+    }
+    return migrated;
+  }
+
   static createUser(user) {
     if (!(user instanceof UserModel)) {
       throw new Error('El usuario debe ser una instancia de UserModel');
@@ -121,17 +173,17 @@ class UserRepository {
           user.id_players,
           user.name,
           user.email,
-          user.password,
-          user.lsg_access_token,
+          '',
+          encryptSecret(user.lsg_access_token),
           user.lsg_token_expires_at,
           user.lichess_username,
-          user.lichess_access_token,
+          encryptSecret(user.lichess_access_token),
           user.lichess_last_sync_at,
           user.lsg_sensor_endpoint_id,
           user.lsg_players_sensor_endpoint_id,
           user.lichess_activity_snapshot,
           user.lichess_last_status,
-          user.htb_academy_session,
+          encryptSecret(user.htb_academy_session),
           user.htb_last_sync_at,
           user.htb_progress_snapshot,
           user.htb_last_status,
@@ -195,17 +247,17 @@ class UserRepository {
         [
           user.name,
           user.email,
-          user.password,
-          user.lsg_access_token,
+          '',
+          encryptSecret(user.lsg_access_token),
           user.lsg_token_expires_at,
           user.lichess_username,
-          user.lichess_access_token,
+          encryptSecret(user.lichess_access_token),
           user.lichess_last_sync_at,
           user.lsg_sensor_endpoint_id,
           user.lsg_players_sensor_endpoint_id,
           user.lichess_activity_snapshot,
           user.lichess_last_status,
-          user.htb_academy_session,
+          encryptSecret(user.htb_academy_session),
           user.htb_last_sync_at,
           user.htb_progress_snapshot,
           user.htb_last_status,

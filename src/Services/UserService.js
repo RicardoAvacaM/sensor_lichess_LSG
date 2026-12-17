@@ -31,7 +31,6 @@ class UserService {
       if (existing) {
         existing.name = player.name;
         existing.email = player.email || email;
-        existing.password = password;
         existing.lsg_access_token = authData.access_token;
         existing.lsg_token_expires_at = expiresAt;
         await UserRepository.updateUser(existing);
@@ -39,11 +38,12 @@ class UserService {
         return existing;
       }
 
+      // La contraseña no se guarda: solo se usa para pedir el token a LSG.
       const user = new UserModel(
         playerId,
         player.name,
         player.email || email,
-        password,
+        null,
         authData.access_token,
         expiresAt
       );

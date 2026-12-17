@@ -51,7 +51,9 @@ class UserController {
     try {
       const users = await this.userService.getAllUsers();
       if (users.length) {
-        const safe = users.map(({ password, lichess_access_token, lsg_access_token, ...rest }) => rest);
+        const safe = users.map(
+          ({ password, lichess_access_token, lsg_access_token, htb_academy_session, ...rest }) => rest
+        );
         return res.status(201).json(safe);
       }
       return res.status(404).json({ error: 'No se encontraron usuarios.' });

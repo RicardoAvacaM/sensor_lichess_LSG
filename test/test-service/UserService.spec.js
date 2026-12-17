@@ -1,100 +1,79 @@
 import { jest } from '@jest/globals';
-import UserService from '../src/Services/UserService.js';
-import UserRepository from '../src/Repositories/UserRepository.js';
-import UserModel from '../src/Models/UserModel.js';
-import axios from 'axios';
+import UserService from '../../src/Services/UserService.js';
+import UserRepository from '../../src/Repositories/UserRepository.js';
+import UserModel from '../../src/Models/UserModel.js';
 
-jest.mock('../src/Repositories/UserRepository.js'); // Mock del repositorio
-jest.mock('axios'); // Mock de axios
+jest.mock('../../src/Repositories/UserRepository.js');
 
-describe('UserService - Pruebas Unitarias', () => {
+describe('UserService - Pruebas unitarias (LSG)', () => {
   let userService;
-  let mockAxios;
 
   beforeEach(() => {
-    mockAxios = {
-      get: jest.fn()
-    };
-    axios.create = jest.fn(() => mockAxios);
-
     userService = new UserService(UserRepository);
-  });
-
-  afterEach(() => {
+    userService.lsgAuthService.login = jest.fn();
     jest.clearAllMocks();
   });
 
-  /*** Prueba 1: Usuario encontrado y guardado correctamente ***/
-  test('Debe crear un usuario cuando la API devuelve datos válidos', async () => {
-    const mockUserData = {
-      id_players: 1,
-      name: 'Juan Pérez',
-      email: 'juan@example.com',
-      password: 'secure123',
-      key_steam: '12345',
-      id_user_steam: '67890',
-      id_reddit: 'abcde'
-    };
-
-    // Simular que la API responde con el usuario
-    mockAxios.get.mockResolvedValue({ status: 200, data: mockUserData });
-
-    // Simular que UserRepository.createUser() se ejecuta correctamente
+  test('createUser: crea sesión LSG y retorna 1 cuando las credenciales son válidas', async () => {
+    userService.lsgAuthService.login.mockResolvedValue({
+      access_token: 'tok-abc',
+      expires_at: '2030-01-01T00:00:00.000Z',
+      player: { id_players: 42, name: 'Ana', email: 'ana@lsg.test' },
+    });
+    UserRepository.findUserById = jest.fn().mockResolvedValue(null);
     UserRepository.createUser = jest.fn().mockResolvedValue();
 
-    const result = await userService.createUser('juan@example.com', 'secure123');
+    const result = await userService.createUser('ana@lsg.test', 'secret');
 
-    expect(mockAxios.get).toHaveBeenCalledWith('http://localhost:3010/player_by_email/juan@example.com');
+    expect(userService.lsgAuthService.login).toHaveBeenCalledWith('ana@lsg.test', 'secret');
     expect(UserRepository.createUser).toHaveBeenCalledWith(expect.any(UserModel));
     expect(result).toBe(1);
   });
 
-  /*** Prueba 2: Usuario no encontrado en la API ***/
-  test('Debe devolver 0 cuando la API responde con un usuario inexistente', async () => {
-    mockAxios.get.mockResolvedValue({ status: 200, data: null });
+  test('createUser: retorna 0 cuando LSG no autentica (usuario inexistente / credenciales inválidas)', async () => {
+    userService.lsgAuthService.login.mockRejectedValue(new Error('Unauthorized'));
 
-    const result = await userService.createUser('noexiste@example.com', 'password');
+    const result = await userService.createUser('noexiste@lsg.test', 'bad');
 
-    expect(mockAxios.get).toHaveBeenCalledWith('http://localhost:3010/player_by_email/noexiste@example.com');
+    expect(result).toBe(0);
     expect(UserRepository.createUser).not.toHaveBeenCalled();
-    expect(result).toBe(0);
   });
 
-  /*** Prueba 3: Contraseña incorrecta ***/
-  test('Debe devolver 0 si la contraseña no coincide', async () => {
-    mockAxios.get.mockResolvedValue({ status: 200, data: { email: 'juan@example.com', password: 'otraClave' } });
+  test('loginUser: actualiza tokens si el jugador ya existe en SQLite', async () => {
+    const existing = new UserModel('42', 'Ana', 'ana@lsg.test', 'old', 'old-tok', '2020-01-01T00:00:00.000Z');
+    userService.lsgAuthService.login.mockResolvedValue({
+      access_token: 'new-tok',
+      expires_in_seconds: 3600,
+      player: { id_players: 42, name: 'Ana Actualizada', email: 'ana@lsg.test' },
+    });
+    UserRepository.findUserById = jest.fn().mockResolvedValue(existing);
+    UserRepository.updateUser = jest.fn().mockResolvedValue();
 
-    const result = await userService.createUser('juan@example.com', 'secure123');
+    const result = await userService.loginUser('ana@lsg.test', 'secret');
 
-    expect(result).toBe(0);
+    expect(UserRepository.updateUser).toHaveBeenCalled();
+    expect(result.lsg_access_token).toBe('new-tok');
+    expect(result.name).toBe('Ana Actualizada');
   });
 
-  /*** Prueba 4: Error en la API ***/
-  test('Debe devolver 0 si la API falla', async () => {
-    mockAxios.get.mockRejectedValue(new Error('Error en la API'));
+  test('loginUser: retorna null si la respuesta LSG no trae id_players', async () => {
+    userService.lsgAuthService.login.mockResolvedValue({
+      access_token: 'tok',
+      player: {},
+    });
 
-    const result = await userService.createUser('juan@example.com', 'secure123');
-
-    expect(result).toBe(0);
+    const result = await userService.loginUser('ana@lsg.test', 'secret');
+    expect(result).toBeNull();
   });
 
-  /*** Prueba 5: Obtener todos los usuarios correctamente ***/
-  test('Debe obtener todos los usuarios del repositorio', async () => {
-    const mockUsers = [
-      { id: 1, name: 'Juan' },
-      { id: 2, name: 'María' }
-    ];
-
+  test('getAllUsers: obtiene usuarios del repositorio', async () => {
+    const mockUsers = [{ id_players: '1', name: 'Ana' }];
     UserRepository.getUsers = jest.fn().mockResolvedValue(mockUsers);
 
-    const result = await userService.getAllUsers();
-
-    expect(UserRepository.getUsers).toHaveBeenCalledTimes(1);
-    expect(result).toEqual(mockUsers);
+    await expect(userService.getAllUsers()).resolves.toEqual(mockUsers);
   });
 
-  /*** Prueba 6: Error al obtener usuarios ***/
-  test('Debe lanzar un error cuando getUsers falla', async () => {
+  test('getAllUsers: lanza error amigable si falla la BD', async () => {
     UserRepository.getUsers = jest.fn().mockRejectedValue(new Error('DB Error'));
 
     await expect(userService.getAllUsers()).rejects.toThrow('No se pudieron obtener los usuarios.');
